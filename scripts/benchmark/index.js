@@ -30,6 +30,14 @@ const arg = (name, def) => {
 }
 const rounds = Number(arg('rounds', '10'))
 const filter = arg('filter', '')
+// A regression canary. A ratio above `regress` is a regression. The
+// cases that read a compressed archive (the `list gzip` cases) are
+// the canary for the decompression codecs: a listing of a compressed
+// archive cannot skip a body, so it must decompress every byte, and
+// a slowdown there shows a regression of the codec. The `--fail`
+// flag makes the benchmark exit with code 1 when a case regresses.
+const regress = Number(arg('regress', '1.5'))
+const fail = process.argv.includes('--fail')
 
 // Get the baseline from the npm registry. This does not change
 // package.json or node_modules. The baseline bundle has no imports
@@ -193,3 +201,39 @@ for (const [fxName, fx] of Object.entries(fixtures)) {
   }
 }
 console.table(rows)
+
+// Report the regressions, and fail if `--fail` is set. The `list
+// gzip` cases are named first, because a compressed listing is the
+// clearest signal of a decompression regression.
+const regressed = rows.filter(r => Number(r.ratio) > regress)
+const borderline = rows.filter(
+  r => Number(r.ratio) > 1.1 && Number(r.ratio) <= regress,
+)
+const gzipList = rows.filter(r => r.case.includes('list gzip'))
+if (gzipList.length && !filter) {
+  console.log()
+  console.log('decompression canary (list gzip):')
+  for (const r of gzipList) {
+    console.log(
+      `  ${r.case}: ${r.ratio}x ${Number(r.ratio) > 1 ? '(slower)' : '(faster)'}`,
+    )
+  }
+}
+if (borderline.length) {
+  console.log()
+  console.log('borderline regressions (1.1x to %sx):', regress)
+  for (const r of borderline) console.log(`  ${r.case}: ${r.ratio}x`)
+}
+if (regressed.length) {
+  console.log()
+  console.log('regressions (more than %sx):', regress)
+  for (const r of regressed) console.log(`  ${r.case}: ${r.ratio}x`)
+}
+if (fail && regressed.length) {
+  console.error(
+    'benchmark: %d case(s) regressed by more than %sx',
+    regressed.length,
+    regress,
+  )
+  process.exit(1)
+}

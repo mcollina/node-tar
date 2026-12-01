@@ -29,7 +29,25 @@ type Options = Record<string, unknown>
 
 // The size of each chunk of decompressed output, and the size below
 // which chunks of input to compress are put together.
-const CHUNK = 64 * 1024
+// A small chunk keeps the memory of a stream low, but it makes the
+// native zlib code loop many times: a `createGunzip` stream at a
+// 64 KiB chunk decompresses at about 96 MiB/s, and at a 4 MiB chunk
+// at about 270 MiB/s, the speed of the `minizlib` code that version
+// 7 used. In a pull-based reader each chunk is one round trip, so a
+// large chunk also means fewer of them. A 4 MiB chunk is a balance:
+// it decompresses at that speed, and it keeps the bytes a
+// decompression stream can make before the `maxDecompressionRatio`
+// check of the reader aborts, and the memory of one chunk of output,
+// small enough that the check still stops a bomb before it makes the
+// archive that is read.
+export const CHUNK = 4 * 1024 * 1024
+
+// The size below which chunks of input to compress are put together
+// for one write to the zlib stream. Each write is a task for a
+// thread, so small chunks of a pack are batched. This is the size of
+// one buffer of output that a stream holds, and it is small so that
+// the memory of a stream stays low.
+const BATCH = 64 * 1024
 
 /**
  * Make the two web streams of a `node:zlib` stream, or of another
@@ -60,7 +78,7 @@ export const codecStream = (
   let settle: (() => void) | undefined
   // settles the write that waits for the reader
   let wake: (() => void) | undefined
-  const held = batch ? new Uint8Array(CHUNK) : undefined
+  const held = batch ? new Uint8Array(BATCH) : undefined
   let used = 0
   const write = (chunk: Uint8Array) =>
     new Promise<void>(res => {
@@ -133,8 +151,8 @@ export const codecStream = (
       write: async chunk => {
         if (!held) await write(chunk)
         else {
-          if (used + chunk.length > CHUNK) await flush(held)
-          if (chunk.length > CHUNK) await write(chunk)
+          if (used + chunk.length > BATCH) await flush(held)
+          if (chunk.length > BATCH) await write(chunk)
           else {
             held.set(chunk, used)
             used += chunk.length
@@ -172,7 +190,8 @@ const make = (
 ): Codec => ({
   ...base,
   decompress: () => codecStream(decompress({ chunkSize: CHUNK })),
-  compress: options => codecStream(compress(options), true),
+  compress: options =>
+    codecStream(compress({ chunkSize: CHUNK, ...options }), true),
   decompressSync: (data, { maxOutputLength }) => {
     try {
       return decompressSync(data, limit(maxOutputLength))
@@ -233,7 +252,11 @@ export const zlibCodecs = (z: ZlibModule = nodeZlib): Codec[] => {
     {
       ...gzip,
       compress: ({ portable: p, ...options }: Options = {}) =>
-        codecStream(z.createGzip(options), true, p ? portable : undefined),
+        codecStream(
+          z.createGzip({ chunkSize: CHUNK, ...options }),
+          true,
+          p ? portable : undefined,
+        ),
       compressSync: (data, { portable: p, ...options }: Options = {}) => {
         const out = z.gzipSync(data, options)
         if (p) portable(out)

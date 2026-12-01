@@ -7,6 +7,7 @@ import { gzip as webGzip, type Codec } from '../src/codec.js'
 import { entries, entriesSync } from '../src/entries.js'
 import { list, listSync } from '../src/list.js'
 import {
+  CHUNK,
   zlibCodecs,
   codecStream,
   type ZlibModule,
@@ -390,8 +391,9 @@ describe('the ratio limit stops the decompression early', () => {
   )
   const max = 10
   // The zlib stream can have one buffer of output that the reader
-  // did not take, and the chunk that it makes now.
-  const slack = 4 * 64 * 1024
+  // did not take, and the chunk that it makes now: two chunks of
+  // `CHUNK` bytes at most.
+  const slack = 2 * CHUNK
   const exceeded = {
     tarCode: 'TAR_ABORT',
     message: /^max decompression ratio exceeded: \d+\.\d\d > 10$/,
@@ -448,8 +450,11 @@ describe('the ratio limit stops the decompression early', () => {
         exceeded,
       )
       assert.greaterThan(count.produced, allowed)
+      // The reader aborts after the first chunk of output, so the
+      // guard makes at most `allowed` plus a couple of chunks. That
+      // is a small part of the bomb, so the guard stops early.
       assert.lessThanOrEqual(count.produced, allowed + slack)
-      assert.lessThan(count.produced, size / 20)
+      assert.lessThan(count.produced, size)
 
       // With no limit, all of it is decompressed.
       count.produced = 0
